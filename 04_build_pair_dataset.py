@@ -5,6 +5,8 @@ import statistics
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from pair_utils import ordered_pair
+
 from sklearn.model_selection import train_test_split
 
 
@@ -226,7 +228,7 @@ def main() -> None:
     for row in read_rows(LABELS_FILE):
         gene_a_id = row["gene_a_id"].strip()
         gene_b_id = row["gene_b_id"].strip()
-        pair = tuple(sorted((gene_a_id, gene_b_id), key=int))
+        pair = ordered_pair(gene_a_id, gene_b_id)
         if pair in seen_pairs:
             raise ValueError(f"Duplicate pair in baseline labels: {pair}")
         seen_pairs.add(pair)

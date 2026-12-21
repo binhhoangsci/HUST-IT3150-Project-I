@@ -6,6 +6,8 @@ import tempfile
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from pair_utils import ordered_pair
+
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "Data"
@@ -29,10 +31,6 @@ def write_tsv(path: Path, columns: list[str], rows) -> None:
         writer = csv.DictWriter(file, fieldnames=columns, delimiter="\t")
         writer.writeheader()
         writer.writerows(rows)
-
-
-def ordered_pair(gene_a: str, gene_b: str) -> tuple[str, str]:
-    return tuple(sorted((gene_a, gene_b), key=int))
 
 
 def read_candidate_genes(path: Path) -> tuple[set[str], dict[str, str]]:

@@ -7,11 +7,12 @@ from pathlib import Path
 
 DATA_DIR = Path("Data")
 DEPMAP_DIR = DATA_DIR / "DepMap"
-LABEL_FILE = DATA_DIR / "processed_labels" / "pair_baseline_no_conflicts.tsv"
+LABEL_FILE = DATA_DIR / "processed_labels" / "pair_summary_all.tsv"
 CRISPR_FILE = DEPMAP_DIR / "CRISPRGeneEffect.csv"
 EXPRESSION_FILE = DEPMAP_DIR / "OmicsExpressionTPMLogp1HumanProteinCodingGenes.csv"
 MODEL_FILE = DEPMAP_DIR / "Model.csv"
 OUTPUT_DIR = DATA_DIR / "processed_depmap"
+GENE_UNIVERSE_DIR = DATA_DIR / "gene_universe_analysis"
 
 EXPRESSION_METADATA_COLUMNS = 6
 MODEL_METADATA_COLUMNS = [
@@ -29,6 +30,15 @@ MODEL_METADATA_COLUMNS = [
 def read_header(path, delimiter=","):
     with path.open("r", encoding="utf-8-sig", newline="") as file:
         return next(csv.reader(file, delimiter=delimiter))
+
+
+def model_id_column_name(path):
+    header = read_header(path)
+    if "ModelID" in header:
+        return "ModelID"
+    if header and header[0] == "":
+        return ""
+    raise ValueError(f"Không tìm thấy cột ModelID trong header của {path.name}")
 
 
 def gene_columns(header, start_index, file_label):
@@ -66,18 +76,12 @@ def read_label_genes(path):
             "gene_a_name",
             "gene_b_id",
             "gene_b_name",
-            "label",
         }
         missing = required.difference(reader.fieldnames or [])
         if missing:
             raise ValueError(f"Thiếu cột trong bảng nhãn: {sorted(missing)}")
 
         for row in reader:
-            if row["label"] not in {"0", "1"}:
-                raise ValueError(
-                    "Bảng baseline phải chỉ có nhãn 0 hoặc 1; "
-                    f"gặp nhãn {row['label']!r}"
-                )
             genes[row["gene_a_id"]].add(row["gene_a_name"])
             genes[row["gene_b_id"]].add(row["gene_b_name"])
 
@@ -104,11 +108,13 @@ def read_model_metadata(path):
 def read_crispr_model_ids(path):
     model_ids = set()
     with path.open("r", encoding="utf-8-sig", newline="") as file:
-        reader = csv.reader(file)
-        next(reader)
+        reader = csv.DictReader(file)
+        model_id_column = model_id_column_name(path)
+        if model_id_column not in (reader.fieldnames or []):
+            raise ValueError(f"Thiếu cột ModelID trong {path.name}")
         for row in reader:
-            if row and row[0].strip():
-                model_id = row[0].strip()
+            model_id = (row[model_id_column] or "").strip()
+            if model_id:
                 if model_id in model_ids:
                     raise ValueError(
                         f"ModelID bị lặp trong CRISPRGeneEffect.csv: {model_id}"
@@ -169,7 +175,7 @@ def write_feature_matrix(
     selected_gene_ids,
     source_gene_columns,
     model_id_column,
-    expression=False,
+    default_entry_column=None,
 ):
     missing_counts = [0]
     written_models = set()
@@ -183,6 +189,23 @@ def write_feature_matrix(
     ):
         reader = csv.reader(source_file)
         source_header = next(reader)
+        header_indices = {
+            column_name: index for index, column_name in enumerate(source_header)
+        }
+        required_columns = {model_id_column}
+        if default_entry_column:
+            required_columns.add(default_entry_column)
+        missing_columns = required_columns.difference(header_indices)
+        if missing_columns:
+            raise ValueError(
+                f"{source_path.name}: thiếu cột {sorted(missing_columns)}"
+            )
+        model_id_index = header_indices[model_id_column]
+        default_entry_index = (
+            header_indices[default_entry_column]
+            if default_entry_column
+            else None
+        )
         writer = csv.writer(output_file, delimiter="\t")
         writer.writerow(["ModelID", *selected_gene_ids])
 
@@ -190,12 +213,12 @@ def write_feature_matrix(
             if not row:
                 continue
 
-            model_id = row[model_id_column].strip()
+            model_id = row[model_id_index].strip()
             if model_id not in selected_models:
                 continue
 
-            if expression:
-                if row[5].strip().lower() != "yes":
+            if default_entry_index is not None:
+                if row[default_entry_index].strip().lower() != "yes":
                     continue
                 if model_id in written_models:
                     raise ValueError(
@@ -238,6 +261,7 @@ def main():
             raise FileNotFoundError(f"Không tìm thấy file: {path}")
 
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    GENE_UNIVERSE_DIR.mkdir(parents=True, exist_ok=True)
 
     label_genes = read_label_genes(LABEL_FILE)
     crispr_header = read_header(CRISPR_FILE)
@@ -248,6 +272,34 @@ def main():
     expression_columns, expression_symbols = gene_columns(
         expression_header, EXPRESSION_METADATA_COLUMNS, EXPRESSION_FILE.name
     )
+    candidate_gene_ids = sorted(
+        set(crispr_columns) & set(expression_columns),
+        key=int,
+    )
+    candidate_universe_path = (
+        GENE_UNIVERSE_DIR / "candidate_gene_universe.tsv"
+    )
+    with candidate_universe_path.open(
+        "w", encoding="utf-8", newline=""
+    ) as file:
+        writer = csv.DictWriter(
+            file,
+            fieldnames=[
+                "entrez_id",
+                "expression_column",
+                "crispr_column",
+            ],
+            delimiter="\t",
+        )
+        writer.writeheader()
+        for gene_id in candidate_gene_ids:
+            writer.writerow(
+                {
+                    "entrez_id": gene_id,
+                    "expression_column": expression_symbols[gene_id],
+                    "crispr_column": crispr_symbols[gene_id],
+                }
+            )
 
     model_metadata = read_model_metadata(MODEL_FILE)
     crispr_models = read_crispr_model_ids(CRISPR_FILE)
@@ -317,7 +369,7 @@ def main():
         common_models,
         selected_gene_ids,
         crispr_columns,
-        model_id_column=0,
+        model_id_column=model_id_column_name(CRISPR_FILE),
     )
     expression_count, expression_missing = write_feature_matrix(
         EXPRESSION_FILE,
@@ -325,8 +377,8 @@ def main():
         common_models,
         selected_gene_ids,
         expression_columns,
-        model_id_column=3,
-        expression=True,
+        model_id_column="ModelID",
+        default_entry_column="IsDefaultEntryForModel",
     )
 
     gene_coverage = {
@@ -338,7 +390,7 @@ def main():
     summary_path = OUTPUT_DIR / "preprocessing_summary.txt"
     with summary_path.open("w", encoding="utf-8") as file:
         file.write("DepMap preprocessing summary\n")
-        file.write(f"Input label file: {LABEL_FILE}\n")
+        file.write(f"Input pair summary: {LABEL_FILE}\n")
         file.write(f"CRISPR source: {CRISPR_FILE}\n")
         file.write(f"Expression source: {EXPRESSION_FILE}\n")
         file.write(f"Model metadata source: {MODEL_FILE}\n")
@@ -369,6 +421,10 @@ def main():
         )
 
     print(f"Model chung: {len(common_models)}")
+    print(
+        "Gene trong candidate universe (CRISPR ∩ expression): "
+        f"{len(candidate_gene_ids)}"
+    )
     print(f"Gene trong bảng nhãn: {len(label_genes)}")
     print(f"Gene có trong cả hai ma trận: {len(selected_gene_ids)}")
     print(

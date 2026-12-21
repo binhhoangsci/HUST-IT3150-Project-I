@@ -18,6 +18,8 @@ from typing import Iterable
 import numpy as np
 from scipy.stats import mannwhitneyu
 
+from pair_utils import ordered_pair
+
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "Data"
@@ -90,7 +92,7 @@ def canonical_pair(gene_a: str, gene_b: str) -> tuple[str, str] | None:
     gene_b = gene_b.strip()
     if not gene_a or not gene_b or gene_a == gene_b:
         return None
-    return tuple(sorted((gene_a, gene_b)))
+    return ordered_pair(gene_a, gene_b)
 
 
 def read_gene_universe(path: Path) -> tuple[dict[str, str], set[str]]:
@@ -428,7 +430,7 @@ def build_string_gene_degrees(
                     gene_b = protein_to_gene.get(protein_b)
                     if not gene_a or not gene_b or gene_a == gene_b:
                         continue
-                    batch.append(tuple(sorted((gene_a, gene_b))))
+                    batch.append(ordered_pair(gene_a, gene_b))
                     if len(batch) >= 50000:
                         connection.executemany(insert_sql, batch)
                         connection.commit()

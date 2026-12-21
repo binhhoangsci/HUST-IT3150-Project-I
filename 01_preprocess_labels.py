@@ -2,6 +2,8 @@ from collections import defaultdict
 from pathlib import Path
 import csv
 
+from pair_utils import ordered_pair
+
 
 DATA_DIR = Path("Data")
 OUTPUT_DIR = DATA_DIR / "processed_labels"
@@ -63,12 +65,11 @@ def main():
                 skipped_rows["self_pair"] += 1
                 continue
 
-            # Mỗi cặp luôn có một thứ tự ID cố định, bất kể đầu vào là A-B hay B-A.
-            if gene_x_id <= gene_y_id:
-                gene_a_id, gene_b_id = gene_x_id, gene_y_id
+            # Keep the canonical pair order numeric, matching downstream scripts.
+            gene_a_id, gene_b_id = ordered_pair(gene_x_id, gene_y_id)
+            if gene_a_id == gene_x_id:
                 gene_a_name, gene_b_name = gene_x_name, gene_y_name
             else:
-                gene_a_id, gene_b_id = gene_y_id, gene_x_id
                 gene_a_name, gene_b_name = gene_y_name, gene_x_name
 
             pair = (gene_a_id, gene_b_id)
