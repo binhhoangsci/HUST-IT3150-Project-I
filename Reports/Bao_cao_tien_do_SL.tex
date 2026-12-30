@@ -1,0 +1,653 @@
+\documentclass[aspectratio=169,10pt]{beamer}
+
+\usepackage{fontspec}
+\usepackage{amsmath,amssymb,booktabs,tabularx,array}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta}
+
+\usepackage{unicode-math}
+\setmathfont{Latin Modern Math}
+
+\usetheme{Madrid}
+\definecolor{HustNavy}{HTML}{12304A}
+\definecolor{HustTeal}{HTML}{087F8C}
+\definecolor{HustGold}{HTML}{D89B2B}
+\setbeamercolor{structure}{fg=HustTeal}
+\setbeamercolor{frametitle}{fg=white,bg=HustNavy}
+\setbeamercolor{title}{fg=HustNavy}
+\setbeamercolor{block title}{fg=white,bg=HustTeal}
+\setbeamercolor{block body}{bg=HustTeal!7}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{footline}[frame number]
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{1.12}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\good}[1]{\textcolor{HustTeal}{\textbf{#1}}}
+\newcommand{\caveat}[1]{\textcolor{HustGold}{\textbf{#1}}}
+
+\title[Dự đoán Synthetic Lethality bằng học máy]{Dự đoán cặp gene Synthetic Lethality bằng học máy}
+\subtitle{Báo cáo tổng kết đồ án môn học}
+\author{Hoàng Phú Bình - MSSV: 202416138}
+\institute{Giảng viên hướng dẫn: TS. Nguyễn Thị Thu Giang}
+\date{2026-12-21}
+
+\begin{document}
+
+% Slide 1: Trang bìa
+\begin{frame}
+  \titlepage
+\end{frame}
+
+% Slide 2: Bài toán và pipeline
+\begin{frame}{Bài toán và pipeline}
+\begin{columns}[T,onlytextwidth]
+  \column{0.38\textwidth}
+  \begin{block}{Synthetic lethality}
+    \scriptsize
+    Mất riêng A hoặc B: tế bào có thể vẫn sống; mất đồng thời A và B: tế bào có thể chết. Nếu khối u đã mất A, gene B có thể là đích chọn lọc.
+  \end{block}
+  \scriptsize
+  \begin{itemize}
+    \item Non-contextual: một mẫu là cặp không thứ tự $\{A,B\}$.
+    \item Contextual: một mẫu là cặp gene trong một DepMap model.
+    \item Nhãn 1: SL; nhãn 0: NONSL trong nguồn ở context đó.
+    \item Đầu ra là điểm ưu tiên hoá, không phải bằng chứng nhân quả hay dự đoán trực tiếp trên bệnh nhân.
+    \item Context chỉ giữ tên cell line khớp duy nhất DepMap; không fuzzy-match/lan truyền nhãn.
+    \item Snapshot: 208.419 mẫu, 22 model; 27 tên cell line thiếu hoặc mơ hồ.
+  \end{itemize}
+  \column{0.60\textwidth}
+  \centering
+  \includegraphics[width=\textwidth,height=2.6in,keepaspectratio]{figures/pipeline.png}
+\end{columns}
+\end{frame}
+
+% Slide 3: Nguồn dữ liệu và xây dựng nhãn
+\begin{frame}{Nguồn dữ liệu và xây dựng nhãn}
+\begin{columns}[T,onlytextwidth]
+  \column{0.32\textwidth}
+  \begin{block}{SynLethDB 3.0}
+    Hai bảng SL/NONSL; chuẩn hóa Entrez ID, bỏ self-pair và gộp cặp A--B/B--A.
+  \end{block}
+  \column{0.32\textwidth}
+  \begin{block}{DepMap Public 26Q3}
+    CRISPR gene effect, expression và metadata model.
+  \end{block}
+  \column{0.32\textwidth}
+  \begin{block}{STRING v12.5}
+    Liên kết protein, ánh xạ sang Entrez gene và combined score.
+  \end{block}
+\end{columns}
+\vspace{0.3cm}
+\begin{tabularx}{\textwidth}{Xrr}
+\toprule
+\textbf{Bước nhãn} & \textbf{SL} & \textbf{NONSL}\\
+\midrule
+Dòng trong hai file nguồn & 37.943 & 112.246\\
+Cặp duy nhất sau chuẩn hóa & \multicolumn{2}{c}{143.905}\\
+Chỉ có một nhãn & 31.659 SL-only & 106.369 NONSL-only\\
+Xuất hiện ở cả hai bảng & \multicolumn{2}{c}{5.877; loại khỏi baseline vì không có một nhãn duy nhất}\\
+\bottomrule
+\end{tabularx}
+\vfill
+\small
+\caveat{Chất lượng nhãn:} tập SL có nhiều loại nguồn; NONSL là nhãn theo bảng nguồn và quy tắc xử lý, không phải khẳng định cặp âm tính ở mọi bối cảnh. Cặp không có bản ghi là chưa biết.
+\end{frame}
+
+% Slide 4: Gộp DepMap + STRING
+\begin{frame}{Nguồn đặc trưng: DepMap và STRING}
+\small
+\begin{columns}[T,onlytextwidth]
+  \column{0.48\textwidth}
+  \begin{block}{DepMap Public 26Q3 (theo từng gene)}
+    \scriptsize
+    Mỗi hàng là một \texttt{ModelID} (môi trường cell line), mỗi cột là một gene.
+    \begin{itemize}
+      \item \textbf{CRISPR gene effect:} đo ảnh hưởng khi làm gián đoạn gene lên sức sống tế bào. Điểm càng âm $\Rightarrow$ tế bào càng phụ thuộc gene đó.
+      \item \textbf{Expression:} đo mức độ hoạt động (biểu hiện RNA) của gene trong model; giá trị đã chuẩn hóa log từ nguồn.
+    \end{itemize}
+    \medskip
+    Non-contextual gộp qua các model bằng median; contextual giữ phép đo của đúng \texttt{ModelID}.
+  \end{block}
+  \column{0.48\textwidth}
+  \begin{block}{STRING v12.5 (theo từng cặp gene)}
+    \scriptsize
+    Tổng hợp bằng chứng liên hệ chức năng giữa hai protein (không nhất thiết là tiếp xúc vật lý trực tiếp).
+    \begin{itemize}
+      \item \texttt{combined\_score} (0--1000): điểm tin cậy của liên hệ; nếu nhiều protein-link về cùng một cặp gene thì lấy điểm lớn nhất.
+      \item \textbf{LR/XGBoost:} dùng score/1000 (bản 10 feature có thêm cờ có cạnh; bản 5 feature rút gọn chỉ giữ score).
+      \item \textbf{GNN:} chỉ giữ cạnh có score $\geq 700$; score/1000 làm trọng số mạng.
+    \end{itemize}
+  \end{block}
+\end{columns}
+\vfill
+\caveat{Phân biệt:} DepMap đo thuộc tính riêng của từng gene theo môi trường; STRING đo liên hệ của cặp gene và không đổi theo cell line. Không feature đơn lẻ nào là xác suất SL.
+\end{frame}
+
+% Slide 5: Tiền xử lý 01--03
+\begin{frame}{Tiền xử lý 01--03: nhãn và bảng nguồn}
+\scriptsize
+\begin{columns}[T,onlytextwidth]
+  \column{0.32\textwidth}
+  \begin{block}{01: chuẩn hóa nhãn}
+    \code{01_preprocess_labels.py}
+    \begin{itemize}
+      \item Đọc bảng SL và NONSL.
+      \item Bỏ ID thiếu/self-pair; sắp ID để A--B và B--A thành một cặp.
+      \item Gộp dòng lặp; tách cặp một nhãn và cặp có cả hai nhãn.
+    \end{itemize}
+    \textbf{Đầu ra:} 31.659 SL\_ONLY, 106.369 NONSL\_ONLY, 5.877 BOTH\_LABELS (loại khỏi baseline).
+  \end{block}
+  \column{0.34\textwidth}
+  \begin{block}{02: lọc DepMap}
+    \code{02_preprocess_depmap.py}
+    \begin{itemize}
+      \item Lấy Entrez ID từ header gene.
+      \item Chọn expression mặc định; nối ba bảng bằng ModelID.
+      \item Giữ model chung và gene có cột ở cả CRISPR/expression.
+      \item Missing giữ là trống, không thay bằng 0.
+    \end{itemize}
+    \textbf{Đầu ra:} 1.292 model; 11.828 gene đủ hai nguồn; 317 gene thiếu ít nhất một ma trận.
+  \end{block}
+  \column{0.32\textwidth}
+  \begin{block}{03: phân tích mô tả}
+    \code{03_analyze_gene_universe.py}
+    \begin{itemize}
+      \item Thống kê cặp/partner, phân bố nhãn và degree STRING.
+      \item Không tạo feature huấn luyện.
+    \end{itemize}
+    \textbf{Đầu ra:} báo cáo trong \path{Data/sl_analysis/}; universe rộng 18.365 gene (xem Phụ lục).
+  \end{block}
+\end{columns}
+\vfill
+\small
+\caveat{NONSL:} cặp chỉ được gán nhãn này khi có trong bảng NONSL mà không có nhãn SL sau chuẩn hóa. Không có trong bảng nhãn nào là chưa biết, không phải NONSL.
+\end{frame}
+
+% Slide 6: Tiền xử lý 04--05
+\begin{frame}{Tiền xử lý 04--05: tạo bảng non-contextual}
+\footnotesize
+\begin{columns}[T,onlytextwidth]
+  \column{0.48\textwidth}
+  \begin{block}{04: tổng hợp gene thành feature cặp}
+    \code{04_build_pair_dataset.py}
+    \begin{itemize}
+      \item Lấy median CRISPR và expression của mỗi gene trên \textbf{toàn bộ 1.292 model có số đo} (không lọc theo cell line của nhãn); bỏ qua ô thiếu khi tính median.
+      \item Bỏ cặp nếu thiếu gene/feature cần thiết.
+      \item Với mỗi nhóm số $a,b$, tạo $\min(a,b),\max(a,b),(a+b)/2,|a-b|$: tổng cộng 8 feature.
+      \item Chia cặp thành train/validation/test xấp xỉ 70/15/15, phân tầng, seed 42.
+    \end{itemize}
+    \textbf{Đầu ra:} 135.855 cặp; train 95.098, validation 20.378, test 20.379.
+  \end{block}
+  \column{0.48\textwidth}
+  \begin{block}{05: nối STRING}
+    \code{05_add_string_pair_features.py}
+    \begin{itemize}
+      \item Ánh xạ protein STRING sang Entrez ID.
+      \item Gộp liên kết theo cặp gene; nếu có nhiều cạnh giữ điểm cao nhất.
+      \item Chia combined score cho 1000; thêm cờ có cạnh.
+      \item Giữ nguyên split của bước 04.
+    \end{itemize}
+    \textbf{Đầu ra cuối:} 10 feature (8 DepMap + 2 STRING) trong \path{Data/model_dataset_final/}.
+  \end{block}
+\end{columns}
+\vfill
+\scriptsize
+Scaling không ghi vào dataset: StandardScaler chỉ fit bên trong pipeline LR trên phần train/fold fit. Ở bước thực nghiệm sau, bộ 10 feature được rút gọn còn 5 feature gốc (\code{crispr_min/max}, \code{expression_min/max}, \code{string_score}).
+\end{frame}
+
+% Slide 7: Validation trong baseline vs CV
+\begin{frame}{Validation trong baseline khác validation trong CV}
+\small
+\begin{columns}[T,onlytextwidth]
+  \column{0.48\textwidth}
+  \begin{block}{Các tập giữ riêng từ đầu}
+    \begin{tabular}{lrr}
+    \toprule
+    & Số cặp & Gene duy nhất\\
+    \midrule
+    Train & 95.098 & 10.462\\
+    Validation & 20.378 & 5.044\\
+    Test & 20.379 & 4.986\\
+    \bottomrule
+    \end{tabular}
+    \medskip
+
+    Phân tầng theo nhãn, seed 42; không có cặp trùng giữa các tập.
+  \end{block}
+  \column{0.48\textwidth}
+  \footnotesize
+  \begin{block}{Baseline và tuned: chọn ngưỡng ở đâu?}
+    \begin{itemize}
+      \item \textbf{Baseline:} huấn luyện trên train; trên \code{validation.tsv}, thử các ngưỡng $t$ (xác suất SL $\ge t$ thì dự đoán SL) và chọn ngưỡng có F1 cao nhất. Giữ nguyên ngưỡng để chấm test.
+      \item \textbf{Tuned:} chỉ chia train thành 5 fold. Thử từng cấu hình cùng 19 ngưỡng; chọn cặp có F1 trung bình cao nhất trên các fold.
+      \item Sau đó huấn luyện lại cấu hình thắng trên toàn bộ train và dùng luôn ngưỡng đã chọn bằng CV để chấm test.
+      \item \textbf{Không chọn lại ngưỡng trên validation.tsv} cho tuned.
+    \end{itemize}
+  \end{block}
+\end{columns}
+\vfill
+\caveat{Phạm vi:} gene có thể xuất hiện ở nhiều tập; đây là đánh giá cặp mới giữa các gene đã gặp (warm-start), không phải dự đoán gene hoàn toàn mới.
+\end{frame}
+
+% Slide 8: Gộp Logistic Regression + XGBoost
+\begin{frame}{Hai mô hình bảng: Logistic Regression và XGBoost}
+\footnotesize
+\begin{columns}[T,onlytextwidth]
+  \column{0.48\textwidth}
+  \begin{block}{Logistic Regression}
+    Mô hình tuyến tính trên feature đã chuẩn hóa (\code{StandardScaler}): $p_i=\sigma(\mathbf{w}^{\mathsf T}\mathbf{z}_i+b)$.
+    \[\mathcal{L}_{\mathrm{LR}} = \sum_i a_{y_i}\mathrm{BCE}(y_i,p_i) + \frac{1}{2C}\lVert\mathbf{w}\rVert_2^2\]
+    \begin{itemize}
+      \item \textbf{Baseline non-ctx:} $C=1$, \code{class_weight=balanced}, L-BFGS, \code{max_iter=5000}.
+      \item $C$ nhỏ $\Rightarrow$ phạt L2 mạnh ($\lambda=1/C$).
+      \item \code{balanced}: tăng trọng số phạt cho lớp thiểu số SL, không đổi số lượng mẫu.
+    \end{itemize}
+  \end{block}
+  \column{0.48\textwidth}
+  \begin{block}{XGBoost}
+    Tổng đầu ra các cây quyết định: $p_i=\sigma(F(\mathbf{x}_i))$.
+    \[
+    \begin{aligned}
+    \mathcal{L}_{\mathrm{XGB}}={}&\sum_i r_i\mathrm{BCE}(y_i,p_i)\\
+    &+\sum_{t=1}^{T}\left[\gamma L_t+\frac{\lambda}{2}\sum_j w_{tj}^{2}
+    +\alpha\sum_j|w_{tj}|\right].
+    \end{aligned}
+    \]
+    \begin{itemize}
+      \item \textbf{Baseline non-ctx:} 300 cây, depth 4, \code{lr=0,05}, subsample/colsample 0,8, \code{scale_pos_weight=3,3709}.
+      \item $\lambda, \alpha$: điều chuẩn L2, L1 trên trọng số lá; $r_i$ tăng trọng số mẫu SL.
+      \item Không cần \code{StandardScaler} cho mô hình cây.
+    \end{itemize}
+  \end{block}
+\end{columns}
+\vfill
+\scriptsize
+\caveat{Lưu ý:} nhánh contextual baseline dùng cấu hình mặc định của thư viện (\code{class_weight=None}, \code{scale_pos_weight=1}). Threshold không thuộc hàm loss.
+\end{frame}
+
+% Slide 9: Tuning
+\begin{frame}{Tuning: cách chọn siêu tham số}
+\begin{enumerate}
+  \item Chỉ dùng \code{train.tsv}; Stratified 5-fold CV, seed 42. Mỗi lượt fit trên 4 folds, chấm trên fold còn lại.
+  \item Mỗi ứng viên là cấu hình mô hình + threshold; threshold giữ cố định qua 5 fold.
+  \item Chấm F1 ở từng fold, chọn mean F1 cao nhất; độ lệch chuẩn dùng để xem độ ổn định.
+  \item Fit lại cấu hình thắng trên train; validation và test không dùng trong search.
+\end{enumerate}
+\begin{columns}[T,onlytextwidth]
+  \column{0.48\textwidth}
+  \begin{block}{Logistic Regression}
+    $C\in\{0{,}01;0{,}1;1;10;100\}$, \code{class_weight} $\in\{\texttt{None},\texttt{balanced}\}$: 10 cấu hình.
+  \end{block}
+  \column{0.48\textwidth}
+  \begin{block}{XGBoost}
+    \scriptsize
+    Không gian đầy đủ:
+    \[
+    \begin{aligned}
+    3_{n_{\rm est}}\!\times4_{\rm depth}\!\times3_{\rm lr}\!\times3_{\rm sub}\!\times3_{\rm col}\\
+    {}\times3_{\rm child}\!\times3_{\lambda}\!\times3_{\alpha}\!\times2_{\rm pos}=17.496.
+    \end{aligned}
+    \]
+    Thực tế: 12 randomized + baseline riêng (sub/col=0,8, ngoài lưới).
+  \end{block}
+\end{columns}
+\small
+19 threshold (0,05--0,95, bước 0,05) không cần fit lại model: LR $10\times19=190$; XGB thực tế $13\times19=247$; tổng 437 cấu hình--threshold.\\
+\textbf{Tỷ lệ nhãn:} Train non-contextual có 21.757 SL / 73.341 NONSL ($\approx$ 1 SL : 3,37 NONSL; 22,88\% SL). StratifiedKFold giữ đều tỷ lệ này ở mỗi fold (chênh lệch tối đa 1 mẫu).
+\end{frame}
+
+% Slide 10: Contextual - từ nhãn tới mẫu theo model
+\begin{frame}{Contextual: từ nhãn tới mẫu theo model}
+\scriptsize
+\begin{columns}[T,onlytextwidth]
+  \column{0.53\textwidth}
+  \begin{block}{Tạo khóa pair-context}
+    \begin{itemize}
+      \item Tách \code{cell_line} theo dấu chấm phẩy; chuẩn hóa chữ hoa/ký tự.
+      \item Khớp chính xác với \code{CellLineName}/\code{StrippedCellLineName}; chỉ nhận duy nhất một \code{ModelID}.
+      \item Tạo nhãn riêng cho \code{(gene pair, ModelID)}; không truyền nhãn sang cell line khác.
+      \item Loại pair-context có nhãn SL và NONSL cùng lúc; loại nếu thiếu CRISPR/expression ở một gene.
+    \end{itemize}
+  \end{block}
+  \begin{block}{Ý nghĩa của context}
+    \code{ModelID} là khóa tra đúng hàng DepMap và metadata, không phải số đưa vào classifier. Các tên cell line không khớp chính xác hoặc ánh xạ tới nhiều model bị loại bỏ.
+  \end{block}
+  \column{0.43\textwidth}
+  \begin{block}{Tập sau lọc}
+    208.419 mẫu; 107.213 cặp gene; 22 DepMap models.\\
+    Loại 1.940 pair-context xung đột và 15.077 mẫu thiếu feature.
+  \end{block}
+  \scriptsize
+  \begin{tabular}{lrrrr}
+    \toprule
+    Tập & Mẫu & Cặp & SL & NONSL\\
+    \midrule
+    Train & 145.893 & 75.039 & 12.385 & 133.508\\
+    Validation & 31.263 & 16.087 & 2.655 & 28.608\\
+    Test & 31.263 & 16.087 & 2.655 & 28.608\\
+    \bottomrule
+  \end{tabular}
+\end{columns}
+\vfill
+\tiny
+Nhãn NONSL ở đây cần có ghi nhận NONSL tường minh cho đúng pair-context; không có bản ghi thì không tạo mẫu, còn pair-context có cả hai nhãn bị loại. Mọi context của cùng \code{pair_id} được giữ trong cùng split.
+\end{frame}
+
+% Slide 11: Chia nhóm pair_id
+\begin{frame}{Chia nhóm theo \code{pair_id} (\code{StratifiedGroupKFold})}
+\scriptsize
+\begin{block}{Group là gì trong dữ liệu này?}
+  Một hàng contextual là $(\texttt{pair\_id},\texttt{ModelID})$, nhưng group là \texttt{pair\_id}. Nếu cặp A--B có hàng ở nhiều cell line, tất cả các hàng đó phải cùng thuộc phần fit hoặc cùng thuộc fold chấm; không được chia rải giữa hai bên.
+\end{block}
+\begin{columns}[T,onlytextwidth]
+  \column{0.49\textwidth}
+  \begin{block}{Ý nghĩa đánh giá / lý thuyết}
+    Nếu chia từng hàng ngẫu nhiên, cùng gene pair có thể xuất hiện ở cả train và validation dưới context khác nhau. Các hàng ấy tương quan và còn lặp thông tin cặp như STRING; điểm CV khi đó đo một bài toán dễ hơn: dự đoán context khác của cặp đã thấy.
+
+    \medskip
+    StratifiedGroupKFold chặn giao nhau ở cấp cặp và đồng thời cố giữ tỷ lệ SL/NONSL gần nhau trong các fold.
+  \end{block}
+  \column{0.49\textwidth}
+  \begin{block}{Ý nghĩa thực tế và giới hạn}
+    CV ước lượng khả năng chấm cặp gene chưa gặp trong phần fit, trên các context thuộc tập hiện có.
+
+    \medskip
+    Đây là pair-disjoint, không phải đánh giá gene hoàn toàn mới hoặc cell line mới: gene có thể lặp ở cặp khác và ModelID có thể xuất hiện ở cả hai phía. Group chỉ thay đổi phép chia/đánh giá, không đổi feature hay thuật toán LR/XGBoost.
+  \end{block}
+\end{columns}
+\end{frame}
+
+% Slide 12: Contextual từ mẫu sang vector
+\begin{frame}{Contextual (LR/XGBoost): từ mẫu sang vector}
+\small
+\begin{block}{Toán-Tin: định nghĩa đầu vào}
+Một mẫu là $(A,B,m)$: hai Entrez Gene ID và một DepMap ModelID $m$ được tra từ tên cell line. Từ hai ma trận DepMap, lấy:
+\[
+c_A=CRISPR(A,m),\ c_B=CRISPR(B,m),\quad
+e_A=Expr(A,m),\ e_B=Expr(B,m).
+\]
+\end{block}
+\begin{columns}[T,onlytextwidth]
+  \column{0.54\textwidth}
+  \begin{block}{Vector số đưa vào classifier}
+    \scriptsize
+    Với $u=(u_A,u_B)$, đặt
+    $S(u)=[\min(u_A,u_B),\max(u_A,u_B),\frac{u_A+u_B}{2},|u_A-u_B|]$.
+    \[
+    x_{A,B,m}=[S(c),S(e),s_{AB},I_{AB}]
+    \]
+    $s_{AB}$ là STRING score; $I_{AB}$ báo cặp có cạnh STRING hay không. Tổng cộng 8 số DepMap theo model + 2 feature STRING = 10; hoán đổi A/B không đổi vector.
+  \end{block}
+  \column{0.44\textwidth}
+  \begin{block}{Điều cần nhớ}
+    \scriptsize
+    \begin{itemize}
+      \item Tên cell line chỉ giúp tra $m$; tên và ModelID không phải feature số.
+      \item Cùng cặp ở model khác có $c,e$ khác, nên có vector khác; STRING giữ nguyên.
+      \item Ở bước thực nghiệm sau, bộ 10 feature được rút gọn còn 5 feature gốc (bỏ \code{mean}, \code{abs_diff} và $I_{AB}$).
+    \end{itemize}
+  \end{block}
+\end{columns}
+\vfill
+\footnotesize
+Một LR/XGBoost chung học từ các vector của nhiều model; không có classifier riêng cho từng cell line.
+\end{frame}
+
+% Slide 13: Rút gọn 10 xuống 5 feature
+\begin{frame}{Vì sao bộ feature LR/XGBoost rút từ 10 xuống 5?}
+\small
+\begin{columns}[T,onlytextwidth]
+  \column{0.48\textwidth}
+  \begin{block}{Tóm tắt ý nghĩa các feature}
+    \scriptsize
+    \begin{itemize}
+      \item CRISPR gene effect đo ảnh hưởng của perturb gene lên sức sống/tăng trưởng; expression đo mức hoạt động gene.
+      \item min/max tóm tắt hai gene; mean và abs\_diff là phép biến đổi suy ra. STRING score mô tả liên hệ chức năng của cặp.
+      \item GNN có 4 node feature: CRISPR, expression, cờ thiếu CRISPR và weighted STRING degree (bỏ cờ thiếu expression vì luôn bằng 0).
+    \end{itemize}
+  \end{block}
+  \begin{block}{Từ 10 feature xuống 5}
+    \scriptsize
+    Với $u_{\min}=\min(u_A,u_B)$, $u_{\max}=\max(u_A,u_B)$:
+    $u_{\mathrm{mean}}=(u_{\min}+u_{\max})/2$ và
+    $u_{\mathrm{abs\_diff}}=u_{\max}-u_{\min}$.
+    Cờ STRING trùng với \code{string_score > 0}. Giữ CRISPR min/max, expression min/max và STRING score.
+  \end{block}
+  \column{0.48\textwidth}
+  \begin{block}{Ablation LR trên validation}
+    \scriptsize
+    Cùng non-contextual split; scaler fit trên train, threshold chọn trên validation:
+    \begin{center}
+    \begin{tabular}{lr}
+      \toprule
+      Bộ feature & F1 validation\\
+      \midrule
+      10 feature & 0,5947\\
+      5 feature & 0,5914\\
+      \bottomrule
+    \end{tabular}
+    \end{center}
+    F1 gần như giữ nguyên khi bỏ 5 cột phụ thuộc.
+  \end{block}
+  \begin{block}{Kết luận thận trọng}
+    \scriptsize
+    Kết quả ủng hộ bộ gọn trong phép thử LR này, không chứng minh 5 feature luôn tốt hơn mọi mô hình. Bảng test hiện tại dùng 5 feature.
+  \end{block}
+\end{columns}
+\end{frame}
+
+% Slide 14: GNN (Gộp thông số đồ thị 11.828 node & baseline vào slide TikZ)
+\begin{frame}{GNN (GCN): mạng STRING $\rightarrow$ dự đoán cặp}
+\small
+\begin{columns}[T,onlytextwidth]
+  \column{0.42\textwidth}
+  \begin{block}{1. Mạng gene minh họa}
+    \centering
+    \begin{tikzpicture}[
+      gene/.style={circle,draw=HustNavy,fill=HustTeal!12,minimum size=7mm,inner sep=1pt},
+      target/.style={gene,draw=HustGold,fill=HustGold!35,line width=1.2pt},
+      edge/.style={draw=HustNavy!65,line width=1.1pt},
+      sample/.style={draw=HustGold,dashed,line width=1.1pt}
+    ]
+      \draw[edge] (0,0)--(-0.8,0.9);
+      \draw[edge] (0,0)--(0,1.4);
+      \draw[edge] (3,0)--(2.4,1.2);
+      \draw[edge] (3,0)--(3.8,0.9);
+      \draw[sample] (0.25,0.08) to[bend left=12] node[above,fill=white,inner sep=1pt,font=\scriptsize] {cặp mẫu để dự đoán} (2.75,0.08);
+      \node[target] at (0,0) {$A$};
+      \node[gene] at (-0.8,0.9) {$G_1$};
+      \node[gene] at (0,1.4) {$G_2$};
+      \node[target] at (3,0) {$B$};
+      \node[gene] at (2.4,1.2) {$G_3$};
+      \node[gene] at (3.8,0.9) {$G_4$};
+    \end{tikzpicture}
+
+    \scriptsize
+    Đồ thị STRING nền (\code{score >= 700}): \textbf{11.828 node}, \textbf{172.368 cạnh} vô hướng; trọng số $w_{ij}=score/1000$. Nhãn SL không dùng để dựng cạnh.
+  \end{block}
+  \column{0.56\textwidth}
+  \begin{block}{2. Lan truyền thông tin trên graph}
+    \scriptsize
+    Mỗi node có 4 feature: CRISPR, expression, cờ thiếu CRISPR và weighted degree STRING.
+    \[
+    \begin{aligned}
+    Z^{(0)} &= \tilde A X,\\
+    H^{(1)} &= \operatorname{Dropout}\bigl(\operatorname{ReLU}(Z^{(0)}W_0+b_0),p\bigr),\\
+    H^{(2)} &= \operatorname{ReLU}\bigl(\tilde A H^{(1)}W_1+b_1\bigr).
+    \end{aligned}
+    \]
+    Baseline non-contextual: Adam (\code{lr=0,01}), hidden $d=32$, dropout $0,3$, tối đa 600 epoch (patience 25).
+  \end{block}
+\end{columns}
+\begin{block}{3. Ghép hai gene và dự đoán}
+\centering
+\scriptsize
+$h_A,h_B\in\mathbb{R}^{32}$ là embedding của hai gene từ $H^{(2)}$:
+\[
+(h_A,h_B)\ \longrightarrow\
+r_{AB}=[h_A+h_B,\ |h_A-h_B|,\ h_A\odot h_B,\ s_{AB}, e_{AB}]\
+\longrightarrow\ \text{pair classifier}\
+\longrightarrow\ \sigma(z_{AB})=P(SL\mid A,B).
+\]
+\tiny
+Đánh giá transductive (graph và features của gene test đã có); đổi thứ tự A/B không đổi kết quả. Kết quả hiện tại chỉ gồm GCN baseline non-contextual; contextual GNN bị dừng trước test và tuning chưa được chạy lại trên snapshot hiện tại.
+\end{block}
+\end{frame}
+
+% Slide 15: Kết quả non-contextual
+\begin{frame}{So sánh mô hình và feature: non-contextual}
+\tiny
+\textbf{Mỗi mẫu là một cặp gene.} LR/XGBoost dùng 5 feature gốc (\code{CRISPR min/max}, \code{expression min/max}, \code{STRING score}); GNN dùng 4 node features trên graph STRING.
+\begin{tabularx}{\textwidth}{l l >{\centering\arraybackslash}X c c}
+  \toprule
+  Mô hình & Giai đoạn & F1-CV & Threshold & F1 test\\
+  \midrule
+  LR & Baseline & -- & 0,61 & 0,5840\\
+  LR & Tuned & 0,5998$\pm$0,0046 & 0,35 & 0,5932\\
+  XGBoost & Baseline & -- & 0,63 & 0,7581\\
+  XGBoost & Tuned & 0,8247$\pm$0,0045 & 0,40 & \good{0,8244}\\
+  GCN & Baseline & -- & 0,64 & 0,7843\\
+  \bottomrule
+\end{tabularx}
+\vspace{0.05cm}
+\begin{center}
+  \includegraphics[width=0.72\textwidth,height=1.55in,keepaspectratio]{figures/feature_importance_confusion.png}
+\end{center}
+\scriptsize
+\textbf{GCN AP test:} baseline non-contextual 0,8610.\\
+\caveat{Caveat:} baseline LR/XGBoost chọn threshold trên validation; tuned chọn trong CV. Test đã được quan sát trước đây nên chỉ mang tính thăm dò. Confusion matrices lưu tại \code{Data/model_results/five_feature_models/}.
+\end{frame}
+
+% Slide 16: Kết quả contextual
+\begin{frame}{So sánh mô hình và feature: contextual}
+\tiny
+\textbf{Mỗi mẫu là một cặp gene trong một cell line.} Snapshot mới có 208.419 mẫu/22 model; test có 2.655 SL (8,5\%) và 28.608 NONSL.
+\begin{tabularx}{\textwidth}{l l >{\centering\arraybackslash}X c c}
+  \toprule
+  Mô hình & Giai đoạn & F1-CV & Threshold & F1 test\\
+  \midrule
+  LR & Baseline & -- & 0,17 & 0,3238\\
+  LR & Tuned & 0,3199$\pm$0,0070 & 0,65 & 0,3249\\
+  XGBoost & Baseline & -- & 0,29 & \good{0,7443}\\
+  XGBoost & Tuned & 0,6961$\pm$0,0083 & 0,25 & 0,7012\\
+  \bottomrule
+\end{tabularx}
+\vspace{0.05cm}
+\begin{center}
+  \includegraphics[width=0.76\textwidth,height=1.50in,keepaspectratio]{figures/f1_model_comparison.png}
+\end{center}
+\scriptsize
+\textbf{GCN contextual:} lần chạy hiện tại bị dừng trước khi đánh giá test; không có kết quả contextual để so sánh.\\
+\textbf{Nhận xét:} XGBoost vượt trội LR do bắt được quan hệ phi tuyến/tương tác. Bản tuned tối ưu CV chứ không tối ưu test; ngưỡng thấp hơn (0,25 so với 0,29) làm tăng FP từ 365 lên 533.\\
+\caveat{Caveat:} 16/22 cell line trong test chỉ có một lớp; K-562 và JURKAT chiếm 70,3\% số mẫu. Test chia disjoint theo cặp, không phải external holdout.
+\end{frame}
+
+\begin{frame}{Đánh giá tổng quát hóa: CV1, CV2, CV3 và cold-context}
+\scriptsize
+\begin{tabularx}{\textwidth}{l >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X}
+  \toprule
+  Kịch bản & Cách chia và mô hình đánh giá & Kết quả F1 / AP\\
+  \midrule
+  CV1 (warm-start) &
+  Chia theo cặp, không trùng cặp giữa train/test; gene có thể xuất hiện ở cả hai. LR/XGBoost và GCN đánh giá trên split chuẩn. &
+  Non-contextual: XGBoost tuned 0,824 / 0,905; GCN baseline 0,784 / 0,861. Contextual: XGBoost baseline 0,744 / 0,802; GCN chưa có kết quả test ở snapshot hiện tại.\\
+  CV2 (một gene mới) &
+  Gene được chia thành 5 fold; test gồm các cặp có đúng một gene thuộc fold giữ lại. LR/XGBoost; threshold cố định 0,5. &
+  LR 0,582 / 0,538; XGBoost 0,636 / 0,721.\\
+  CV3 (hai gene mới) &
+  Test gồm cặp có cả hai gene trong fold giữ lại; không gene đầu mút nào của test xuất hiện trong train. LR/XGBoost; threshold cố định 0,5. &
+  LR 0,592 / 0,557; XGBoost 0,573 / 0,600.\\
+  Cold-context &
+  Giữ toàn bộ cell line khỏi train; bản nghiêm ngặt đồng thời loại khỏi train các cặp xuất hiện ở context test. Macro trên 4/22 context đủ mẫu hai lớp; XGBoost, threshold 0,5. &
+  Context-only 0,110 / 0,267; context + pair-disjoint 0,116 / 0,216.\\
+  \bottomrule
+\end{tabularx}
+\vfill
+\caveat{Phạm vi:} GCN hiện chỉ có kết quả non-contextual ở CV1; CV2, CV3 và cold-context được đánh giá bằng LR/XGBoost. Contextual GCN chưa có đánh giá test trên snapshot hiện tại.
+\end{frame}
+
+% Slide 17: Kết luận và hướng phát triển
+\begin{frame}{Kết luận và hướng phát triển}
+\small
+\begin{enumerate}
+  \item Đã hoàn thành pipeline tiền xử lý non-contextual và contextual từ SynLethDB 3.0, DepMap Public 26Q3 và STRING v12.5 (tập contextual gồm 208.419 mẫu/22 model).
+  \item Đã xây dựng và đánh giá đầy đủ bộ mô hình LR, XGBoost trên 5 feature gốc cùng GCN baseline trên đồ thị STRING; phân bố SL lệch mạnh về một số gene nhiều partner (ví dụ KRAS có 2.384 partner, trung vị toàn tập là 1).
+  \item Kết quả F1 test: XGBoost đạt \good{0,824} (tuned non-contextual) và \good{0,744} (baseline contextual); GCN non-contextual baseline đạt 0,784.
+  \item Hạn chế chính: nhánh chính đánh giá theo kiểu warm-start; tập contextual bị lệch nhãn nặng (16/22 cell line đơn lớp; K-562 và JURKAT chiếm 70,3\% số mẫu); nhãn tổng hợp từ nhiều nguồn và chưa có external holdout độc lập.
+\end{enumerate}
+\begin{block}{Hướng phát triển tiếp theo}
+  Bổ sung dữ liệu cân bằng hơn cho các cell line thiểu số, đánh giá sâu kịch bản gene cold-start và kiểm định trên tập dữ liệu ngoài độc lập.
+\end{block}
+\vfill
+\small
+\textbf{Tái lập:} non-contextual scripts 01--10; contextual scripts 11--15; GNN: \code{16_run_gnn_models.py}, \code{17_tune_gnn_models.py}. Kết quả lưu trong \code{Data/model_results/}.
+
+\textbf{Tài liệu nền:} \href{https://pmc.ncbi.nlm.nih.gov/articles/PMC9116379/}{tổng quan phương pháp SL}; \href{https://pmc.ncbi.nlm.nih.gov/articles/PMC11491473/}{benchmark ML SL năm 2024}.
+\end{frame}
+
+\appendix
+
+% Phụ lục 1: Đối chiếu 6 tiêu chí tiền xử lý
+\begin{frame}{Phụ lục 1: Đối chiếu 6 tiêu chí tiền xử lý dữ liệu}
+\scriptsize
+\begin{tabularx}{\textwidth}{p{0.20\textwidth} X p{0.17\textwidth}}
+  \toprule
+  \textbf{Tiêu chí} & \textbf{Việc đã làm / giới hạn còn lại} & \textbf{Đánh giá}\\
+  \midrule
+  Làm sạch dữ liệu &
+  Bỏ ID thiếu/self-pair, chuẩn hóa và gộp cặp trùng; conflict BOTH\_LABELS hoặc pair-context hai nhãn bị loại. Nhiễu nguồn nhãn chưa lọc toàn bộ; có benchmark sensitivity riêng. &
+  \textbf{Đạt một phần}\\
+  Tích hợp, đồng bộ &
+  Nối nhãn theo Entrez ID, DepMap theo ModelID, STRING qua mapping audit; chỉ nhận cell line khớp duy nhất. Một số tên vẫn thiếu/mơ hồ. &
+  \textbf{Đạt có giới hạn}\\
+  Giá trị khuyết thiếu &
+  Không gán CRISPR thiếu thành 0; median bỏ qua ô thiếu. Context loại mẫu thiếu feature; GNN impute theo train và giữ cờ thiếu CRISPR. Expression hiện không thiếu trong ma trận đã lọc. &
+  \textbf{Đạt}\\
+  Biến đổi, tạo feature, scaling &
+  Pair features bất biến khi đổi A/B; LR scaler và GNN scaler/imputer chỉ fit trên train/fold-train. 10 feature rút gọn còn 5 (xem Slide 13). &
+  \textbf{Đạt}\\
+  Chia tập, chống leakage &
+  Pair-disjoint train/validation/test; tuning trong CV. Test đã xem qua nhiều vòng, chưa có external holdout độc lập. &
+  \textbf{Đạt một phần}\\
+  Mất cân bằng / chọn feature &
+  LR dùng class weight ở một số cấu hình; XGBoost/GCN dùng positive-class weight. Không oversampling; feature reduction bỏ cột dư thừa có kiểm chứng. &
+  \textbf{Đạt có điều kiện}\\
+  \bottomrule
+\end{tabularx}
+\vfill
+\caveat{Kết luận:} pipeline đã kiểm soát các lỗi cấu trúc chính, nhưng chất lượng nguồn nhãn, độ phủ cell line và tính độc lập của đánh giá vẫn là giới hạn cần nêu trong báo cáo.
+\end{frame}
+
+% Phụ lục 2: Phân bố SL và gene nhiều partner
+\begin{frame}{Phụ lục 2: Phân bố SL và gene có nhiều partner}
+\begin{block}{Phân tích mô tả trên universe rộng 18.365 gene}
+  Tổng số cặp không thứ tự có thể có: 168.627.430. Trong SynLethDB có 31.082 SL-only, 104.773 NONSL-only, 5.794 BOTH-LABELS; 168.485.781 cặp chưa có nhãn quan sát được.
+\end{block}
+\begin{columns}[T,onlytextwidth]
+  \column{0.48\textwidth}
+  \begin{itemize}
+    \item 9.690 gene là đầu mút của cặp SL-only.
+    \item Partner SL mỗi gene: median 1; mean 3,385; phân vị 90 là 6.
+    \item Phân bố lệch mạnh: một số ít gene có rất nhiều partner.
+  \end{itemize}
+  \column{0.48\textwidth}
+  \begin{tabular}{lr}
+  \toprule
+  Gene & Partner SL-only\\
+  \midrule
+  KRAS & 2.384\\
+  NAE1 & 1.449\\
+  HRAS & 1.397\\
+  NRAS & 1.392\\
+  PTEN & 743\\
+  \bottomrule
+  \end{tabular}
+\end{columns}
+\vfill
+\small
+Các con số này thuộc universe phân tích rộng, không phải số cặp trong tập huấn luyện; “chưa có nhãn” không đồng nghĩa NONSL.
+\end{frame}
+
+\end{document}
